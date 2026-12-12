@@ -182,6 +182,13 @@ address. It is saved owner-only at `snag-mcp -config-path`.
 If no store is within the radius, the answer says so and names the nearest
 store and its distance, so the assistant can ask before looking further.
 
+**Preferred store.** The store you shop at need not be the nearest. Tell the
+assistant which one it is (`set_location` takes a `preferred_store`), or run
+`snag-mcp -set-store 6400` (an id or a name near the saved location; `none`
+forgets it). `check_list` with no `store` then gives that store's pick list
+rather than ranking every store, unless the call names another `location`;
+`store: "any"` ranks them all. It is saved beside the location.
+
 ## Install
 
 Requires Go 1.25 or later; use Go 1.27.3 or 1.26.10 or later, which fix a

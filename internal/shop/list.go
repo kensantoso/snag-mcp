@@ -203,6 +203,8 @@ type Ranked struct {
 	CostInStock float64   `json:"cost_of_lines_in_stock"`
 	Complete    bool      `json:"fills_whole_list"`
 	Missing     []Missing `json:"missing,omitempty"`
+	// Preferred marks the user's saved store.
+	Preferred bool `json:"preferred_store,omitempty"`
 }
 
 // Rank orders stores by how many lines each fills from stock, nearest first

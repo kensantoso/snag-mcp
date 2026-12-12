@@ -25,7 +25,7 @@ type listItem struct {
 
 type checkListIn struct {
 	Items    []listItem `json:"items" jsonschema:"The shopping list: item numbers from search_products with quantities"`
-	Store    string     `json:"store,omitempty" jsonschema:"Store id (e.g. '6400') or name (e.g. 'Mentone') for an aisle-sorted pick list there. Omit to rank every nearby store by how much of the list it can fill."`
+	Store    string     `json:"store,omitempty" jsonschema:"Store id (e.g. '6400') or name (e.g. 'Mentone') for an aisle-sorted pick list there. Omit for the saved preferred store's pick list, or, with none saved or with location given, to rank every nearby store by how much of the list it can fill. 'any' always ranks."`
 	Location string     `json:"location,omitempty" jsonschema:"Postcode or suburb for this call only. Omit to use the saved location."`
 	RadiusKM float64    `json:"radius_km,omitempty" jsonschema:"How far to look for stores, in km. Default 50."`
 	Map      *bool      `json:"map,omitempty" jsonschema:"With store: whether to order the pick list by a walk through the store and attach a floor plan image with each stop numbered. Default true; false gives plain aisle and bay order with no image."`
@@ -89,9 +89,10 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 			items[i] = w.ItemNumber
 		}
 
+		storeArg, preferred := listStore(in.Store, in.Location, d.SavedStore())
 		var stores []shop.Store
-		if in.Store != "" {
-			st, err := d.findStore(ctx, a, in.Store)
+		if storeArg != "" {
+			st, err := d.findStore(ctx, a, storeArg)
 			if err != nil {
 				return nil, checkListOut{}, err
 			}
@@ -109,7 +110,7 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 			return nil, checkListOut{}, err
 		}
 		products := d.productsFor(ctx, wants, stores[0].ID)
-		if in.Store != "" {
+		if storeArg != "" {
 			st := stores[0]
 			out.Coverage.StoresCovered = 1
 			// The floor plan downloads while stock is checked.
@@ -158,7 +159,12 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 			}
 			out.PickList = pl
 			out.Load = load(soldSomewhere(wants, raws, stores), raws, products)
-			res := textAndJSON(pickSummary(pl, out.Load, walk, plan, out.MapNote, img != nil), out)
+			summary := pickSummary(pl, out.Load, walk, plan, out.MapNote, img != nil)
+			if preferred {
+				out.Note = fmt.Sprintf("Pick list for the saved preferred store, %s. Pass store \"any\" to rank every nearby store instead.", st.Name)
+				summary = out.Note + "\n" + summary
+			}
+			res := textAndJSON(summary, out)
 			if img != nil {
 				// After the summary, before the JSON: clients that show
 				// images show it with the text that explains it.
@@ -195,6 +201,11 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 				len(covered), len(a.stores), a.radius, maxSearchStores)
 		}
 		out.Stores = shop.Rank(covered, lines)
+		if pref := d.preferredFor(in.Location); pref != nil {
+			for i := range out.Stores {
+				out.Stores[i].Preferred = out.Stores[i].ID == pref.ID
+			}
+		}
 		out.Load = load(soldSomewhere(wants, raws, covered), raws, products)
 		return textAndJSON(rankSummary(out.Stores, len(wants), out.Coverage, out.Load), out), out, nil
 	})
@@ -450,8 +461,16 @@ func pickSummary(pl *pickList, l shop.Load, w *storemap.Walk, m *storemap.Map, m
 func rankSummary(rs []shop.Ranked, n int, cov Coverage, l shop.Load) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Checked stock for %s at %d of %s within %.0f km of %s.", plural(n, "item"), cov.StoresCovered, plural(cov.StoresInRadius, "store"), cov.RadiusKM, cov.Location)
-	for _, r := range rs[:min(5, len(rs))] {
-		fmt.Fprintf(&b, "\n- %s (%.1f km): %d/%d lines in stock, $%.2f", r.Name, r.DistanceKM, r.Fillable, r.Of, r.CostInStock)
+	for i, r := range rs {
+		// The first five, and the user's own store wherever it ranks.
+		if i >= 5 && !r.Preferred {
+			continue
+		}
+		name := r.Name
+		if r.Preferred {
+			name += ", the user's store,"
+		}
+		fmt.Fprintf(&b, "\n- %s (%.1f km): %d/%d lines in stock, $%.2f", name, r.DistanceKM, r.Fillable, r.Of, r.CostInStock)
 		if len(r.Missing) > 0 {
 			var m []string
 			for _, x := range r.Missing {

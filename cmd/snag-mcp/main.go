@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/kensantoso/snag-mcp/internal/bunnings"
 	"github.com/kensantoso/snag-mcp/internal/geo"
@@ -28,6 +29,7 @@ func main() {
 		configPath  = flag.String("config", tools.DefaultConfigPath(), "where the user's location is remembered")
 		showConfig  = flag.Bool("config-path", false, "print the config location and exit")
 		setLocation = flag.String("set-location", "", "save a postcode or suburb as the location and exit")
+		setStore    = flag.String("set-store", "", "save a store id or name near the location as the preferred store, or none to forget it, and exit")
 		concurrency = flag.Int("concurrency", 4, "most requests to Bunnings in flight at once")
 	)
 	flag.Parse()
@@ -57,6 +59,13 @@ func main() {
 		}
 		// stderr: stdout is reserved for the protocol, even in a one-shot.
 		fmt.Fprintf(os.Stderr, "location saved: %s, in %s\n", p.Label(), *configPath)
+	}
+	if *setStore != "" {
+		if err := saveStore(ctx, deps, *setStore); err != nil {
+			fatal("%v", err)
+		}
+	}
+	if *setLocation != "" || *setStore != "" {
 		return
 	}
 
@@ -65,6 +74,28 @@ func main() {
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		fatal("server: %v", err)
 	}
+}
+
+// saveStore resolves want near the saved location, which must be set first,
+// and saves it as the preferred store; "none" forgets it.
+func saveStore(ctx context.Context, d *tools.Deps, want string) error {
+	if strings.EqualFold(want, "none") {
+		fmt.Fprintln(os.Stderr, "preferred store forgotten")
+		return d.SaveStore(nil)
+	}
+	p := d.SavedLocation()
+	if p == nil {
+		return fmt.Errorf("no location saved: pass -set-location as well")
+	}
+	s, err := d.ResolveStore(ctx, *p, want)
+	if err != nil {
+		return err
+	}
+	if err := d.SaveStore(&s); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "preferred store saved: %s (%s)\n", s.Name, s.ID)
+	return nil
 }
 
 func fatal(format string, args ...any) {
