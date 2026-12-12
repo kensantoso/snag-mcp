@@ -30,7 +30,9 @@ type setLocationOut struct {
 
 func registerSetLocation(s *mcp.Server, d *Deps) {
 	addTool(s, &mcp.Tool{
-		Name: "set_location",
+		Name:        "set_location",
+		Title:       "Set location and store",
+		Annotations: settings(),
 		Description: "Save the user's location (an Australian postcode or suburb) so every other tool finds stores near it. " +
 			"Call this when the user tells you where they are, or when another tool reports the location is not set. " +
 			"Ask the user; never guess a location. It is remembered across sessions, and any tool's `location` argument " +
@@ -126,7 +128,9 @@ type searchOut struct {
 
 func registerSearchProducts(s *mcp.Server, d *Deps) {
 	addTool(s, &mcp.Tool{
-		Name: "search_products",
+		Name:        "search_products",
+		Title:       "Find products sold nearby",
+		Annotations: lookup(),
 		Description: "Search Bunnings for products the user can actually buy in person near them. " +
 			"Only items sold In-Store or Click & Collect at a store within radius_km of the user's location are returned; " +
 			"marketplace and delivery-only listings never are. Each result has the item_number the other tools need, " +

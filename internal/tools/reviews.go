@@ -76,7 +76,9 @@ type getReviewsOut struct {
 
 func registerGetReviews(s *mcp.Server, d *Deps) {
 	mcp.AddTool(s, &mcp.Tool{
-		Name: "get_reviews",
+		Name:        "get_reviews",
+		Title:       "Product reviews",
+		Annotations: lookup(),
 		Description: "Customer reviews and questions-and-answers for one product, as shown on its Bunnings page: " +
 			"rating breakdown, then written reviews (rating, title, text, date, helpful votes), most helpful first by default; " +
 			"sort='lowest' surfaces the problems people hit. Questions with their answers come too, though few products have any. " +

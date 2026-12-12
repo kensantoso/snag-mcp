@@ -55,7 +55,9 @@ type getProductOut struct {
 
 func registerGetProduct(s *mcp.Server, d *Deps) {
 	addTool(s, &mcp.Tool{
-		Name: "get_product",
+		Name:        "get_product",
+		Title:       "Product details",
+		Annotations: lookup(),
 		Description: "Details of one product for comparing options: description, key selling points, specs, rating, " +
 			"package dimensions (mm) and weight, downloadable documents (installation guides, specifications, safety data sheets, " +
 			"manuals: PDF links), and the price at the nearest store that sells it in person. " +
