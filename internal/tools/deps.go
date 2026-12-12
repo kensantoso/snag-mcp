@@ -105,6 +105,15 @@ func (d *Deps) savedLocation() *geo.Place { return d.savedConfig().Location }
 // SavedLocation is the saved location, or nil when none is saved.
 func (d *Deps) SavedLocation() *geo.Place { return d.savedLocation() }
 
+// preferredFor is the saved preferred store for a call at the saved location,
+// or nil: a call naming another location has stores of its own.
+func (d *Deps) preferredFor(location string) *StoreRef {
+	if strings.TrimSpace(location) != "" {
+		return nil
+	}
+	return d.SavedStore()
+}
+
 // SavedStore is the preferred store, or nil when none is saved.
 func (d *Deps) SavedStore() *StoreRef { return d.savedConfig().Store }
 

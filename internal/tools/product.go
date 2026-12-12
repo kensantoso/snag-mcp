@@ -23,9 +23,11 @@ type nearbyPrice struct {
 	Reason        string      `json:"reason,omitempty"`
 	StoresSelling int         `json:"stores_selling"`
 	Nearest       *storePrice `json:"nearest_store,omitempty"`
-	UnitPrice     *unitPrice  `json:"unit_price,omitempty"`
-	PriceMin      float64     `json:"price_min,omitempty"`
-	PriceMax      float64     `json:"price_max,omitempty"`
+	// Preferred is the price at the user's saved store, when it sells it.
+	Preferred *storePrice `json:"preferred_store,omitempty"`
+	UnitPrice *unitPrice  `json:"unit_price,omitempty"`
+	PriceMin  float64     `json:"price_min,omitempty"`
+	PriceMax  float64     `json:"price_max,omitempty"`
 }
 
 type getProductOut struct {
@@ -58,7 +60,7 @@ func registerGetProduct(s *mcp.Server, d *Deps) {
 		Name: "get_product",
 		Description: "Details of one product for comparing options: description, key selling points, specs, rating, " +
 			"package dimensions (mm) and weight, downloadable documents (installation guides, specifications, safety data sheets, " +
-			"manuals: PDF links), and the price at the nearest store that sells it in person. " +
+			"manuals: PDF links), and the price at the nearest store that sells it in person and at the user's saved preferred store. " +
 			"For plumbing and other fittings, connection_details gathers everything Bunnings states about thread type, gender, " +
 			"size and push-fit system, quoted verbatim with its source; Bunnings gives sizes without units or thread standard, " +
 			"so do not add one it does not state, and say when thread type or gender is not published. " +
@@ -127,15 +129,22 @@ func registerGetProduct(s *mcp.Server, d *Deps) {
 		if res != nil {
 			stores := a.searchStores()
 			out.Coverage.StoresCovered = len(stores)
-			out.Availability = availability(res, item, stores, &out)
+			out.Availability = availability(res, item, stores, &out, d.preferredFor(in.Location))
 		} else {
 			out.Note = a.cov.Note
 		}
 
 		summary := fmt.Sprintf("%s %s.", item, out.Name)
 		if av := out.Availability; av.SoldNearby {
-			summary += fmt.Sprintf(" $%.2f at %s (%.1f km); sold at %s within %.0f km of %s.",
-				av.Nearest.Price, av.Nearest.Name, av.Nearest.DistanceKM, plural(av.StoresSelling, "store"), a.radius, a.place.Label())
+			switch pref := d.preferredFor(in.Location); {
+			case av.Preferred != nil:
+				summary += fmt.Sprintf(" $%.2f at the user's store, %s (%.1f km);", av.Preferred.Price, av.Preferred.Name, av.Preferred.DistanceKM)
+			case pref != nil:
+				summary += fmt.Sprintf(" Not sold at the user's store, %s; $%.2f at %s (%.1f km);", pref.Name, av.Nearest.Price, av.Nearest.Name, av.Nearest.DistanceKM)
+			default:
+				summary += fmt.Sprintf(" $%.2f at %s (%.1f km);", av.Nearest.Price, av.Nearest.Name, av.Nearest.DistanceKM)
+			}
+			summary += fmt.Sprintf(" sold at %s within %.0f km of %s.", plural(av.StoresSelling, "store"), a.radius, a.place.Label())
 		} else {
 			summary += fmt.Sprintf(" Not available in person within %.0f km of %s (%s). Do not suggest it.", a.radius, a.place.Label(), av.Reason)
 		}
@@ -161,7 +170,7 @@ func registerGetProduct(s *mcp.Server, d *Deps) {
 	})
 }
 
-func availability(res *bunnings.SearchResult, item string, stores []shop.Store, out *getProductOut) nearbyPrice {
+func availability(res *bunnings.SearchResult, item string, stores []shop.Store, out *getProductOut, pref *StoreRef) nearbyPrice {
 	var r bunnings.Raw
 	for _, x := range res.Results {
 		if x.Str("itemnumber") == item {
@@ -179,9 +188,9 @@ func availability(res *bunnings.SearchResult, item string, stores []shop.Store, 
 	if len(offers) == 0 {
 		return nearbyPrice{Reason: "not_sold_nearby"}
 	}
-	h := hit(r, offers)
+	h := hit(r, offers, pref)
 	return nearbyPrice{
-		SoldNearby: true, StoresSelling: len(offers), Nearest: &h.NearestStores[0],
+		SoldNearby: true, StoresSelling: len(offers), Nearest: &h.NearestStores[0], Preferred: h.PreferredStore,
 		UnitPrice: h.UnitPrice, PriceMin: h.PriceMin, PriceMax: h.PriceMax,
 	}
 }

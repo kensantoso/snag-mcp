@@ -120,11 +120,14 @@ type productHit struct {
 	PriceMax      float64      `json:"price_max"`
 	StoresSelling int          `json:"stores_selling"`
 	NearestStores []storePrice `json:"nearest_stores"`
-	Rating        *float64     `json:"rating,omitempty"`
-	RatingCount   int          `json:"rating_count,omitempty"`
-	UnitPrice     *unitPrice   `json:"unit_price,omitempty"`
-	Promotion     *promotion   `json:"promotion,omitempty"`
-	URL           string       `json:"url"`
+	// PreferredStore is the price at the user's saved store, when it sells
+	// the product; absent when it does not, or none is saved.
+	PreferredStore *storePrice `json:"preferred_store,omitempty"`
+	Rating         *float64    `json:"rating,omitempty"`
+	RatingCount    int         `json:"rating_count,omitempty"`
+	UnitPrice      *unitPrice  `json:"unit_price,omitempty"`
+	Promotion      *promotion  `json:"promotion,omitempty"`
+	URL            string      `json:"url"`
 }
 
 type searchOut struct {
@@ -142,8 +145,11 @@ type searchOut struct {
 	BrandsForQuery   []bunnings.FacetValue `json:"brands_for_query,omitempty"`
 	// MatchedAnyWord is set when no product had every word of the query and
 	// the results match only some of them.
-	MatchedAnyWord bool   `json:"matched_any_word,omitempty"`
-	Note           string `json:"note,omitempty"`
+	MatchedAnyWord bool `json:"matched_any_word,omitempty"`
+	// PreferredStore is the user's saved store, when the search is for the
+	// saved location.
+	PreferredStore *StoreRef `json:"preferred_store,omitempty"`
+	Note           string    `json:"note,omitempty"`
 }
 
 func registerSearchProducts(s *mcp.Server, d *Deps) {
@@ -152,7 +158,9 @@ func registerSearchProducts(s *mcp.Server, d *Deps) {
 		Description: "Search Bunnings for products the user can actually buy in person near them. " +
 			"Only items sold In-Store or Click & Collect at a store within radius_km of the user's location are returned; " +
 			"marketplace and delivery-only listings never are. Each result has the item_number the other tools need, " +
-			"the price range across nearby stores that sell it, how many sell it and the nearest few with prices. " +
+			"the price range across nearby stores that sell it, how many sell it and the nearest few with prices, " +
+			"and the price at the user's saved preferred store (`preferred_store`) when one is saved and sells it. " +
+			"That store is the user's choice: plan for it, not for whichever store is nearest. " +
 			"Use it before suggesting any product, and run several narrower searches rather than one broad one. " +
 			"Pass `brand` when the user names a brand or system; if it matches nothing, the result lists near spellings and the " +
 			"brands that do match the query, so you can correct it or tell the user. " +
@@ -170,7 +178,8 @@ func registerSearchProducts(s *mcp.Server, d *Deps) {
 		if err != nil {
 			return nil, searchOut{}, err
 		}
-		out := searchOut{Query: in.Query, Products: []productHit{}, Coverage: a.cov}
+		pref := d.preferredFor(in.Location)
+		out := searchOut{Query: in.Query, Products: []productHit{}, Coverage: a.cov, PreferredStore: pref}
 		if len(a.stores) == 0 {
 			return textAndJSON(a.cov.Note, out), out, nil
 		}
@@ -229,7 +238,7 @@ func registerSearchProducts(s *mcp.Server, d *Deps) {
 					continue
 				}
 				if len(out.Products) < limit {
-					out.Products = append(out.Products, hit(r, offers))
+					out.Products = append(out.Products, hit(r, offers, pref))
 				}
 			}
 		}
@@ -251,6 +260,9 @@ func registerSearchProducts(s *mcp.Server, d *Deps) {
 		if len(out.BrandsMatched) > 0 {
 			summary += " Brand: " + strings.Join(out.BrandsMatched, ", ") + "."
 		}
+		if pref != nil {
+			summary += " The user's store is " + pref.Name + "."
+		}
 		switch {
 		case len(out.Products) == 0 && len(out.BrandsMatched) > 0:
 			brandsFor()
@@ -267,12 +279,18 @@ func registerSearchProducts(s *mcp.Server, d *Deps) {
 		}
 		for _, p := range out.Products {
 			summary += fmt.Sprintf("\n- %s %s: %s at %s", p.ItemNumber, p.Name, priceRange(p.PriceMin, p.PriceMax), plural(p.StoresSelling, "store"))
+			switch {
+			case p.PreferredStore != nil:
+				summary += fmt.Sprintf("; $%.2f at %s", p.PreferredStore.Price, p.PreferredStore.Name)
+			case pref != nil:
+				summary += "; not at " + pref.Name
+			}
 		}
 		return textAndJSON(summary, out), out, nil
 	})
 }
 
-func hit(r bunnings.Raw, offers []shop.Offer) productHit {
+func hit(r bunnings.Raw, offers []shop.Offer, pref *StoreRef) productHit {
 	h := productHit{
 		ItemNumber: r.Str("itemnumber"), Name: strings.TrimSpace(r.Str("name")), Brand: r.Str("brandname"),
 		StoresSelling: len(offers), URL: shop.URL(r), PriceMin: offers[0].Price, PriceMax: offers[0].Price,
@@ -282,6 +300,11 @@ func hit(r bunnings.Raw, offers []shop.Offer) productHit {
 	}
 	for _, o := range offers[:min(3, len(offers))] {
 		h.NearestStores = append(h.NearestStores, storePrice{o.Store.ID, o.Store.Name, o.Store.DistanceKM, o.Price})
+	}
+	for _, o := range offers {
+		if pref != nil && o.Store.ID == pref.ID {
+			h.PreferredStore = &storePrice{o.Store.ID, o.Store.Name, o.Store.DistanceKM, o.Price}
+		}
 	}
 	if rc, ok := r.Num("ratingcount"); ok && rc > 0 {
 		h.RatingCount = int(rc)
