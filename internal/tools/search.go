@@ -15,6 +15,7 @@ import (
 
 type setLocationIn struct {
 	PostcodeOrSuburb string `json:"postcode_or_suburb" jsonschema:"The user's Australian postcode or suburb as they gave it, e.g. '3194', 'Mentone' or 'Richmond VIC'. Add the state when a suburb name exists in several states."`
+	PreferredStore   string `json:"preferred_store,omitempty" jsonschema:"The store the user says they shop at, by id or name, which check_list then uses when no store is named. 'none' forgets it. Omit to keep the saved one. Only when the user says which store; never pick one for them."`
 }
 
 type setLocationOut struct {
@@ -26,6 +27,7 @@ type setLocationOut struct {
 	SavedTo         string       `json:"saved_to"`
 	Attribution     string       `json:"attribution"`
 	NoStoreNearNote string       `json:"note,omitempty"`
+	PreferredStore  *StoreRef    `json:"preferred_store,omitempty"`
 }
 
 func registerSetLocation(s *mcp.Server, d *Deps) {
@@ -34,7 +36,9 @@ func registerSetLocation(s *mcp.Server, d *Deps) {
 		Description: "Save the user's location (an Australian postcode or suburb) so every other tool finds stores near it. " +
 			"Call this when the user tells you where they are, or when another tool reports the location is not set. " +
 			"Ask the user; never guess a location. It is remembered across sessions, and any tool's `location` argument " +
-			"overrides it for one call without changing it.",
+			"overrides it for one call without changing it. " +
+			"It also saves the store the user says they shop at (preferred_store), which check_list uses when no store is named; " +
+			"to change only that, pass the saved location again.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in setLocationIn) (*mcp.CallToolResult, setLocationOut, error) {
 		p, err := geo.Resolve(in.PostcodeOrSuburb)
 		if err != nil {
@@ -47,6 +51,20 @@ func registerSetLocation(s *mcp.Server, d *Deps) {
 		if err != nil {
 			return nil, setLocationOut{}, err
 		}
+		switch want := strings.TrimSpace(in.PreferredStore); {
+		case strings.EqualFold(want, "none"):
+			if err := d.SaveStore(nil); err != nil {
+				return nil, setLocationOut{}, fmt.Errorf("could not forget the preferred store: %w", err)
+			}
+		case want != "":
+			s, err := d.findStore(ctx, a, want)
+			if err != nil {
+				return nil, setLocationOut{}, err
+			}
+			if err := d.SaveStore(&StoreRef{ID: s.ID, Name: s.Name}); err != nil {
+				return nil, setLocationOut{}, fmt.Errorf("could not save the preferred store: %w", err)
+			}
+		}
 		out := setLocationOut{
 			Location: p.Label(), Postcode: p.Postcode, State: p.State,
 			StoresWithin50: len(a.stores), SavedTo: d.ConfigPath, Attribution: geo.Attribution,
@@ -58,6 +76,10 @@ func registerSetLocation(s *mcp.Server, d *Deps) {
 		} else {
 			out.NoStoreNearNote = a.cov.Note
 			summary += ". " + a.cov.Note
+		}
+		if s := d.SavedStore(); s != nil {
+			out.PreferredStore = s
+			summary += fmt.Sprintf(" Preferred store: %s (%s).", s.Name, s.ID)
 		}
 		return textAndJSON(summary, out), out, nil
 	})

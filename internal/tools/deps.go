@@ -72,6 +72,15 @@ func Register(s *mcp.Server, d *Deps) {
 
 type config struct {
 	Location *geo.Place `json:"location,omitempty"`
+	// Store is the store check_list goes to when no store is named: the one
+	// the user shops at, which need not be the nearest.
+	Store *StoreRef `json:"store,omitempty"`
+}
+
+// StoreRef names a saved store.
+type StoreRef struct {
+	ID   string `json:"store_id"`
+	Name string `json:"name"`
 }
 
 // DefaultConfigPath is where the location is remembered between sessions.
@@ -83,26 +92,73 @@ func DefaultConfigPath() string {
 	return filepath.Join(dir, "snag-mcp", "config.json")
 }
 
-func (d *Deps) savedLocation() *geo.Place {
-	b, err := os.ReadFile(d.ConfigPath)
-	if err != nil {
-		return nil
-	}
+func (d *Deps) savedConfig() config {
 	var c config
-	if json.Unmarshal(b, &c) != nil {
-		return nil
+	if b, err := os.ReadFile(d.ConfigPath); err == nil {
+		json.Unmarshal(b, &c)
 	}
-	return c.Location
+	return c
 }
 
-// SaveLocation remembers p as the user's location.
+func (d *Deps) savedLocation() *geo.Place { return d.savedConfig().Location }
+
+// SavedLocation is the saved location, or nil when none is saved.
+func (d *Deps) SavedLocation() *geo.Place { return d.savedLocation() }
+
+// SavedStore is the preferred store, or nil when none is saved.
+func (d *Deps) SavedStore() *StoreRef { return d.savedConfig().Store }
+
+// SaveLocation remembers p as the user's location. A saved store is kept.
 func (d *Deps) SaveLocation(p geo.Place) error {
+	c := d.savedConfig()
+	c.Location = &p
+	return d.saveConfig(c)
+}
+
+// SaveStore remembers s as the preferred store; nil forgets it.
+func (d *Deps) SaveStore(s *StoreRef) error {
+	c := d.savedConfig()
+	c.Store = s
+	return d.saveConfig(c)
+}
+
+func (d *Deps) saveConfig(c config) error {
 	if err := os.MkdirAll(filepath.Dir(d.ConfigPath), 0o700); err != nil {
 		return err
 	}
-	b, _ := json.MarshalIndent(config{Location: &p}, "", "  ")
+	b, _ := json.MarshalIndent(c, "", "  ")
 	// Owner-only: where someone lives is nobody else's business.
 	return os.WriteFile(d.ConfigPath, append(b, '\n'), 0o600)
+}
+
+// ResolveStore finds a store by id or name near place, as check_list's store
+// argument is found.
+func (d *Deps) ResolveStore(ctx context.Context, place geo.Place, want string) (StoreRef, error) {
+	a, err := d.around(ctx, place, defaultRadiusKM)
+	if err != nil {
+		return StoreRef{}, err
+	}
+	s, err := d.findStore(ctx, a, want)
+	if err != nil {
+		return StoreRef{}, err
+	}
+	return StoreRef{ID: s.ID, Name: s.Name}, nil
+}
+
+// listStore is the store check_list goes to: the one named, else the saved
+// preferred store, unless the call is for another location or asks for "any"
+// store, which ranks them all. preferred says the saved store was used.
+func listStore(arg, location string, saved *StoreRef) (store string, preferred bool) {
+	arg = strings.TrimSpace(arg)
+	switch {
+	case strings.EqualFold(arg, "any"):
+		return "", false
+	case arg != "":
+		return arg, false
+	case saved != nil && strings.TrimSpace(location) == "":
+		return saved.ID, true
+	}
+	return "", false
 }
 
 var errNoLocation = errors.New("the user's location is not set. Ask them for their postcode or suburb " +
