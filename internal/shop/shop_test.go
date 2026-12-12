@@ -292,3 +292,19 @@ func TestLoadSummary(t *testing.T) {
 		}
 	}
 }
+
+// Every store in a ranking carries each line's status and count, so the
+// ranking alone says which store has the most of an item. In the agent
+// benchmark, "which store has the most of these" took 28 single-store calls.
+func TestRankCarriesEveryLinesCount(t *testing.T) {
+	p, many, few := 10.0, 900, 4
+	got := Rank([]Store{{ID: "a"}}, map[string][]Line{"a": {
+		{ItemNumber: "1", Status: InStock, Stock: &many, Quantity: 1, UnitPrice: &p, LineTotal: &p},
+		{ItemNumber: "2", Status: Short, Stock: &few, Quantity: 9, UnitPrice: &p, LineTotal: &p},
+		{ItemNumber: "3", Status: StockUnknown, Quantity: 1, UnitPrice: &p, LineTotal: &p},
+	}})
+	st := got[0].Stock
+	if len(st) != 3 || *st[0].Stock != 900 || st[0].Status != InStock || *st[1].Stock != 4 || st[1].Status != Short || st[2].Stock != nil || st[2].Status != StockUnknown {
+		t.Fatalf("stock = %+v", st)
+	}
+}

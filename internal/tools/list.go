@@ -56,7 +56,8 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 		Name: "check_list",
 		Description: "Check a whole shopping list against live stock. " +
 			"Without `store`: ranks the nearby stores by how many lines each can fill from stock right now (then by distance), " +
-			"with each store's cost for those lines and what is missing, so you can say where to go for one trip. " +
+			"with each store's cost for those lines and its count of every line, so one call says where to go for one trip " +
+			"and which store has the most of an item; do not check stores one at a time for that. " +
 			"With `store`: a pick list for that store with stock, price and line totals, and a grand total, in walking order: " +
 			"each line to pick up gets a `stop` number along a walk from the main entrance to the registers over the store's own floor plan, " +
 			"and a PNG floor plan is attached with those bays highlighted and numbered to match. Read the stops to the user in that order. " +
@@ -451,20 +452,30 @@ func rankSummary(rs []shop.Ranked, n int, cov Coverage, l shop.Load) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Checked stock for %s at %d of %s within %.0f km of %s.", plural(n, "item"), cov.StoresCovered, plural(cov.StoresInRadius, "store"), cov.RadiusKM, cov.Location)
 	for _, r := range rs[:min(5, len(rs))] {
-		fmt.Fprintf(&b, "\n- %s (%.1f km): %d/%d lines in stock, $%.2f", r.Name, r.DistanceKM, r.Fillable, r.Of, r.CostInStock)
-		if len(r.Missing) > 0 {
-			var m []string
-			for _, x := range r.Missing {
-				m = append(m, x.ItemNumber+" "+x.Status)
-			}
-			fmt.Fprintf(&b, "; missing %s", strings.Join(m, ", "))
-		}
+		fmt.Fprintf(&b, "\n- %s (%.1f km): %d/%d lines in stock, $%.2f; stock %s", r.Name, r.DistanceKM, r.Fillable, r.Of, r.CostInStock, stockList(r.Stock))
 	}
 	if !slices.ContainsFunc(rs, func(r shop.Ranked) bool { return r.Complete }) {
 		b.WriteString("\nNo checked store can fill the whole list from stock.")
 	}
 	b.WriteString("\n" + loadLine(l))
 	return b.String()
+}
+
+// stockList is each line's count at a store, with its status where that is not
+// plain in_stock: "9100002 12, 9100004 3 short, 9100001 out_of_stock".
+func stockList(st []shop.ItemStock) string {
+	parts := make([]string, len(st))
+	for i, x := range st {
+		s := x.ItemNumber
+		if x.Stock != nil {
+			s += fmt.Sprintf(" %d", *x.Stock)
+		}
+		if x.Status != shop.InStock {
+			s += " " + x.Status
+		}
+		parts[i] = s
+	}
+	return strings.Join(parts, ", ")
 }
 
 func loadLine(l shop.Load) string {
