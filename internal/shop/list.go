@@ -17,6 +17,7 @@ const (
 	OutOfStock   = "out_of_stock"  // sold here, none on hand
 	SpecialOrder = "special_order" // ordered in store; there is no shelf stock to count
 	StockUnknown = "stock_unknown" // sold here, but the store gave no count
+	LookupFailed = "lookup_failed" // sold here, but reading this store's stock failed; Problem says why
 	NotSoldHere  = "not_sold_here"
 	Marketplace  = "marketplace" // third-party seller, delivery only; never in store
 	Inactive     = "inactive"    // delisted
@@ -36,6 +37,9 @@ type Check struct {
 	// inactive, a marketplace link, or not ranged there.
 	StoreSaysNo bool
 	Locations   []bunnings.Location
+	// LookupErr is the stock lookup's failure, LocationErr the aisle
+	// lookup's. A failure is reported as one, never as the store's answer.
+	LookupErr, LocationErr error
 }
 
 // FromFulfilment fills a check from the single-store fulfilment lookup.
@@ -79,6 +83,9 @@ type Line struct {
 	// Stop is the line's number on the store map, in walking order from the
 	// entrance; lines in the same bay share one. Zero when not on the map.
 	Stop int `json:"stop,omitempty"`
+	// Problem says which lookup failed and why: the stock (status
+	// lookup_failed) or the aisle and bay.
+	Problem string `json:"problem,omitempty"`
 }
 
 // MakeLine decides the status of one item at one store.
@@ -114,7 +121,13 @@ func MakeLine(item string, qty int, c Check) Line {
 			}
 		}
 	}
+	if c.LocationErr != nil {
+		l.Problem = "aisle and bay could not be read: " + c.LocationErr.Error()
+	}
 	switch {
+	case c.LookupErr != nil && !c.Checked:
+		l.Status = LookupFailed
+		l.Problem = strings.TrimPrefix(l.Problem+"; stock could not be read: "+c.LookupErr.Error(), "; ")
 	case c.Special:
 		l.Status = SpecialOrder
 	case !c.Checked || c.Stock == nil:

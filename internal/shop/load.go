@@ -107,6 +107,9 @@ type LoadItem struct {
 	Qty      int
 	WeightKG *float64
 	Packages []Package
+	// Failed is why the item's details could not be read; its weight and
+	// size are then not known yet, which is not the same as unpublished.
+	Failed string
 }
 
 // Longest names the item with the longest package.
@@ -124,6 +127,10 @@ type Load struct {
 	KnownWeightKG float64  `json:"total_known_weight_kg"`
 	WeightUnknown []string `json:"weight_unknown,omitempty"`
 	SizeUnknown   []string `json:"size_unknown,omitempty"`
+	// DetailsNotRead lists items whose details could not be read just now,
+	// and DetailsProblem why: their weight and size may well be published.
+	DetailsNotRead []string `json:"details_not_read,omitempty"`
+	DetailsProblem string   `json:"details_problem,omitempty"`
 }
 
 // Summarise totals a list's load. Missing weights and sizes are listed by name
@@ -137,6 +144,11 @@ func Summarise(items []LoadItem) Load {
 		label := it.Name
 		if label == "" {
 			label = it.Item
+		}
+		if it.Failed != "" {
+			l.DetailsNotRead = append(l.DetailsNotRead, label)
+			l.DetailsProblem = it.Failed
+			continue
 		}
 		if it.WeightKG != nil {
 			l.KnownWeightKG += *it.WeightKG * float64(it.Qty)

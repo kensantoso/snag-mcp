@@ -2,6 +2,7 @@ package shop
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -290,5 +291,21 @@ func TestLoadSummary(t *testing.T) {
 		if ParseWeightKG(json.RawMessage(raw)) != nil {
 			t.Errorf("ParseWeightKG(%s) should be unknown", raw)
 		}
+	}
+}
+
+// A failed stock lookup is its own status with the reason, and a failed aisle
+// lookup is named without changing the stock status.
+func TestMakeLineLookupFailures(t *testing.T) {
+	raw := reference(t)["9100002"]
+	offer := &Offer{Price: 89}
+	l := MakeLine("9100002", 1, Check{Raw: raw, Offer: offer, LookupErr: errors.New("HTTP 429")})
+	if l.Status != LookupFailed || l.Problem != "stock could not be read: HTTP 429" {
+		t.Errorf("failed stock lookup: %+v", l)
+	}
+	five := 5
+	l = MakeLine("9100002", 1, Check{Raw: raw, Offer: offer, Checked: true, Stock: &five, LocationErr: errors.New("HTTP 502")})
+	if l.Status != InStock || l.Problem != "aisle and bay could not be read: HTTP 502" {
+		t.Errorf("failed aisle lookup: %+v", l)
 	}
 }

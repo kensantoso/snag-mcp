@@ -124,6 +124,9 @@ func (c *Client) fetch(ctx context.Context, u string) ([]byte, error) {
 	}
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept", "application/json, */*")
+	if err := c.holdOff(req.URL.Host); err != nil {
+		return nil, err
+	}
 	select {
 	case c.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -135,6 +138,9 @@ func (c *Client) fetch(ctx context.Context, u string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, c.limited(req.URL.Host, resp.Header.Get("Retry-After"))
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, err
