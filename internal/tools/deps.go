@@ -171,6 +171,11 @@ func (d *Deps) where(ctx context.Context, req *mcp.CallToolRequest, override str
 func addTool[In, Out any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	mcp.AddTool(s, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := h(ctx, req, in)
+		if bunnings.IsRateLimited(err) {
+			err = fmt.Errorf("%w. Wait until then and repeat only the call that failed. "+
+				"To compare stores, check_list without a store (or with store \"any\") covers them all in one call; "+
+				"checking them one at a time is what brings these limits on", err)
+		}
 		if errors.Is(err, errAskUser) {
 			var zero Out
 			return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{locationInput: askLocation}}, zero, nil

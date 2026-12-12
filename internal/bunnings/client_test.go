@@ -2,12 +2,14 @@ package bunnings
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeAuth mimics the guest login: the first hop sets a cookie that the
@@ -147,5 +149,72 @@ func TestStockNearDropsPlaceholderCount(t *testing.T) {
 	}
 	if at["9100003"].Visible || at["9100003"].Level != nil {
 		t.Errorf("unranged item = %+v", at["9100003"])
+	}
+}
+
+// A 429 pauses the gateway for its Retry-After: the next call fails at once
+// without reaching the server and says until when, and the pause ends on time.
+func TestRateLimitPausesTheHost(t *testing.T) {
+	var issued atomic.Int32
+	auth := fakeAuth(t, &issued)
+	defer auth.Close()
+
+	var calls atomic.Int32
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"statusDetails":{"state":"SUCCESS"},"data":[]}`)
+	}))
+	defer gw.Close()
+
+	c := New(2)
+	c.AuthURL, c.BaseURL = auth.URL+"/connect/authorize", gw.URL
+	ctx := context.Background()
+	before := time.Now()
+	_, err := c.Locations(ctx, "1000001", "0101")
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) || !IsRateLimited(err) {
+		t.Fatalf("first call: %v", err)
+	}
+	if d := rl.Until.Sub(before); d < 7*time.Second || d > 8*time.Second {
+		t.Fatalf("paused for %v, want Retry-After's 7s", d)
+	}
+	if _, err := c.Locations(ctx, "1000001", "0101"); !IsRateLimited(err) || !strings.Contains(err.Error(), "until") {
+		t.Fatalf("call while paused: %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the gateway got %d requests, want 1: a paused host is sent nothing", n)
+	}
+
+	// Once the pause has passed, calls go through again.
+	c.mu.Lock()
+	c.paused[rl.Host] = time.Now().Add(-time.Second)
+	c.mu.Unlock()
+	if _, err := c.Locations(ctx, "1000001", "0101"); err != nil {
+		t.Fatalf("after the pause: %v", err)
+	}
+}
+
+func TestRetryAfterBounds(t *testing.T) {
+	c := New(1)
+	for _, tc := range []struct {
+		header   string
+		min, max time.Duration
+	}{
+		{"", pauseDefault - time.Second, pauseDefault + time.Second},
+		{"soon", pauseDefault - time.Second, pauseDefault + time.Second},
+		{"0", pauseFloor - time.Second, pauseFloor + time.Second},
+		{"86400", pauseCeiling - time.Second, pauseCeiling + time.Second},
+		{time.Now().Add(20 * time.Second).UTC().Format(http.TimeFormat), 18 * time.Second, 21 * time.Second},
+	} {
+		host := "h" + tc.header
+		var rl *RateLimitedError
+		errors.As(c.limited(host, tc.header), &rl)
+		if d := time.Until(rl.Until); d < tc.min || d > tc.max {
+			t.Errorf("Retry-After %q paused for %v, want %v-%v", tc.header, d, tc.min, tc.max)
+		}
 	}
 }

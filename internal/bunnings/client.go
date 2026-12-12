@@ -11,6 +11,9 @@
 //     is hundreds of requests, and they queue here rather than arriving at once.
 //   - There is no retry loop. A 401 refreshes the token and tries once more,
 //     because guest tokens expire; anything else is reported, not repeated.
+//   - A 429 pauses that host: nothing more is sent to it until its
+//     Retry-After has passed, and requests meanwhile fail at once with a
+//     RateLimitedError that says when to try again.
 package bunnings
 
 import (
@@ -25,6 +28,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +66,7 @@ type Client struct {
 	sem chan struct{}
 
 	mu          sync.Mutex
+	paused      map[string]time.Time // host -> when it may be sent to again
 	token       string
 	expires     time.Time
 	bvKeyCached string
@@ -97,6 +102,63 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("bunnings: %s %s (HTTP %d)", e.Code, e.Description, e.Status)
 	}
 	return fmt.Sprintf("bunnings: HTTP %d %s", e.Status, e.Description)
+}
+
+// RateLimitedError is a 429 from a host, or a request held back because that
+// host asked for a pause and it has not yet passed.
+type RateLimitedError struct {
+	Host  string
+	Until time.Time
+}
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("bunnings: %s is limiting requests, so nothing more is sent to it until %s (in %s)",
+		e.Host, e.Until.Format("15:04:05"), max(time.Until(e.Until), 0).Round(time.Second))
+}
+
+// IsRateLimited reports whether err is, or wraps, a RateLimitedError.
+func IsRateLimited(err error) bool {
+	var rl *RateLimitedError
+	return errors.As(err, &rl)
+}
+
+// Pause bounds: a missing or unreadable Retry-After pauses for the default,
+// and no header pauses for less than the floor or more than the ceiling.
+const (
+	pauseDefault = 30 * time.Second
+	pauseFloor   = 5 * time.Second
+	pauseCeiling = 5 * time.Minute
+)
+
+// holdOff fails at once while host is paused.
+func (c *Client) holdOff(host string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if until, ok := c.paused[host]; ok && time.Now().Before(until) {
+		return &RateLimitedError{Host: host, Until: until}
+	}
+	return nil
+}
+
+// limited pauses host after a 429, for as long as its Retry-After asks.
+func (c *Client) limited(host, retryAfter string) error {
+	now := time.Now()
+	wait := pauseDefault
+	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil {
+		wait = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(retryAfter); err == nil {
+		wait = t.Sub(now)
+	}
+	until := now.Add(min(max(wait, pauseFloor), pauseCeiling))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paused == nil {
+		c.paused = map[string]time.Time{}
+	}
+	if until.After(c.paused[host]) {
+		c.paused[host] = until
+	}
+	return &RateLimitedError{Host: host, Until: c.paused[host]}
 }
 
 // IsCode reports whether err is an APIError with the given code.
@@ -259,6 +321,9 @@ func (c *Client) send(ctx context.Context, method, path, store, region, tok stri
 		h.Set("X-region", region)
 	}
 
+	if err := c.holdOff(req.URL.Host); err != nil {
+		return 0, nil, err
+	}
 	select {
 	case c.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -270,6 +335,9 @@ func (c *Client) send(ctx context.Context, method, path, store, region, tok stri
 		return 0, nil, fmt.Errorf("bunnings: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return 0, nil, c.limited(req.URL.Host, resp.Header.Get("Retry-After"))
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return 0, nil, fmt.Errorf("bunnings: %s %s: %w", method, path, err)

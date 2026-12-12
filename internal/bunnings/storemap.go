@@ -153,6 +153,9 @@ func (c *Client) fetchMapFile(ctx context.Context, rel string) ([]byte, error) {
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Referer", c.MapBaseURL+"/")
 	req.Header.Set("Accept", "application/json")
+	if err := c.holdOff(req.URL.Host); err != nil {
+		return nil, err
+	}
 	select {
 	case c.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -167,6 +170,9 @@ func (c *Client) fetchMapFile(ctx context.Context, rel string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", rel, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, c.limited(req.URL.Host, resp.Header.Get("Retry-After"))
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", rel, err)
