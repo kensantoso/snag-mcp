@@ -171,7 +171,9 @@ var (
 
 func registerStoreLayout(s *mcp.Server, d *Deps) {
 	mcp.AddTool(s, &mcp.Tool{
-		Name: layoutTool,
+		Name:        layoutTool,
+		Title:       "Store floor plan",
+		Annotations: lookup(),
 		Description: "For the pick-list view only: a store's floor plan, simplified for drawing, and the walking route " +
 			"between the given stops. Not for answering questions; check_list has everything to tell the user.",
 		Meta: uiMeta("app"),

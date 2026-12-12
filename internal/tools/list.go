@@ -53,7 +53,9 @@ type checkListOut struct {
 
 func registerCheckList(s *mcp.Server, d *Deps) {
 	addTool(s, &mcp.Tool{
-		Name: "check_list",
+		Name:        "check_list",
+		Title:       "Check a shopping list",
+		Annotations: lookup(),
 		Description: "Check a whole shopping list against live stock. " +
 			"Without `store`: ranks the nearby stores by how many lines each can fill from stock right now (then by distance), " +
 			"with each store's cost for those lines and what is missing, so you can say where to go for one trip. " +

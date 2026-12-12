@@ -83,6 +83,22 @@ func DefaultConfigPath() string {
 	return filepath.Join(dir, "snag-mcp", "config.json")
 }
 
+// lookup annotates a tool that only reads from the site: it changes nothing,
+// repeating it changes nothing, and it reaches the web.
+func lookup() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: openWorld()}
+}
+
+// settings annotates set_location, which replaces the saved location.
+func settings() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{IdempotentHint: true, OpenWorldHint: openWorld()}
+}
+
+func openWorld() *bool {
+	t := true
+	return &t
+}
+
 func (d *Deps) savedLocation() *geo.Place {
 	b, err := os.ReadFile(d.ConfigPath)
 	if err != nil {
