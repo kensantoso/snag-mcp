@@ -63,7 +63,8 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 			"Lines with nothing to pick up there (special order, out of stock, not sold, no aisle) are listed as not on the map. " +
 			"`store_map` has the stop coordinates. A store with no published plan, or `map: false`, gives aisle then bay order instead. " +
 			"Line status is a machine name: in_stock, short (fewer than wanted), out_of_stock, special_order, stock_unknown, " +
-			"not_sold_here, marketplace, inactive, not_found. Stock is an exact count at the time checked. " +
+			"not_sold_here, marketplace, inactive, not_found, and lookup_failed when the check itself failed (its `problem` says why; " +
+			"that is not the store's answer, so check again later). Stock is an exact count at the time checked. " +
 			"Both include a load summary from published figures only: the longest item, total known weight, and items whose " +
 			"weight or size is unknown (never estimate these; say so). Rough vehicle rules of thumb to advise from, stated as approximate: " +
 			"up to ~1.2 m fits most hatches and sedans with seats folded; ~1.2-2.0 m needs a wagon or SUV with seats down; " +
@@ -108,7 +109,7 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 		if err != nil {
 			return nil, checkListOut{}, err
 		}
-		products := d.productsFor(ctx, wants, stores[0].ID)
+		products, detailsFailed := d.productsFor(ctx, wants, stores[0].ID)
 		if in.Store != "" {
 			st := stores[0]
 			out.Coverage.StoresCovered = 1
@@ -157,7 +158,7 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 				pl.AllInStock = pl.AllInStock && l.Status == shop.InStock
 			}
 			out.PickList = pl
-			out.Load = load(soldSomewhere(wants, raws, stores), raws, products)
+			out.Load = load(soldSomewhere(wants, raws, stores), raws, products, detailsFailed)
 			res := textAndJSON(pickSummary(pl, out.Load, walk, plan, out.MapNote, img != nil), out)
 			if img != nil {
 				// After the summary, before the JSON: clients that show
@@ -195,7 +196,7 @@ func registerCheckList(s *mcp.Server, d *Deps) {
 				len(covered), len(a.stores), a.radius, maxSearchStores)
 		}
 		out.Stores = shop.Rank(covered, lines)
-		out.Load = load(soldSomewhere(wants, raws, covered), raws, products)
+		out.Load = load(soldSomewhere(wants, raws, covered), raws, products, detailsFailed)
 		return textAndJSON(rankSummary(out.Stores, len(wants), out.Coverage, out.Load), out), out, nil
 	})
 }
@@ -285,8 +286,8 @@ func (d *Deps) itemsAt(ctx context.Context, items []string, stores []shop.Store,
 
 // storeLines checks each list item at one store. Stock is looked up only for
 // items that qualify there; a store that does not sell an item needs no call
-// to say so. A failed lookup leaves that line's stock unknown rather than
-// failing the list.
+// to say so. A failed lookup marks that line lookup_failed, with the reason,
+// rather than failing the list or passing for the store's own answer.
 func (d *Deps) storeLines(ctx context.Context, st shop.Store, wants []listItem, raws map[string]bunnings.Raw) []shop.Line {
 	lines := make([]shop.Line, len(wants))
 	var wg sync.WaitGroup
@@ -303,8 +304,10 @@ func (d *Deps) storeLines(ctx context.Context, st shop.Store, wants []listItem, 
 			c := shop.Check{Raw: r, Offer: offer}
 			if f, err := d.API.Fulfilment(ctx, w.ItemNumber, st.ID); err == nil {
 				c = c.FromFulfilment(f)
+			} else {
+				c.LookupErr = err
 			}
-			c.Locations, _ = d.API.Locations(ctx, w.ItemNumber, st.ID)
+			c.Locations, c.LocationErr = d.API.Locations(ctx, w.ItemNumber, st.ID)
 			lines[i] = shop.MakeLine(w.ItemNumber, w.Quantity, c)
 		}()
 	}
@@ -325,32 +328,39 @@ func soldSomewhere(wants []listItem, raws map[string]bunnings.Raw, stores []shop
 }
 
 // productsFor fetches product details for a list, concurrently. A product whose
-// details cannot be fetched is absent, and counts as unknown size and weight.
-func (d *Deps) productsFor(ctx context.Context, wants []listItem, store string) map[string]*bunnings.Product {
-	out := map[string]*bunnings.Product{}
+// details cannot be fetched is absent from the first map and in the second,
+// with the error.
+func (d *Deps) productsFor(ctx context.Context, wants []listItem, store string) (map[string]*bunnings.Product, map[string]error) {
+	out, failed := map[string]*bunnings.Product{}, map[string]error{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, w := range wants {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if p, err := d.product(ctx, w.ItemNumber, store); err == nil {
-				mu.Lock()
+			p, err := d.product(ctx, w.ItemNumber, store)
+			mu.Lock()
+			if err == nil {
 				out[w.ItemNumber] = p
-				mu.Unlock()
+			} else {
+				failed[w.ItemNumber] = err
 			}
+			mu.Unlock()
 		}()
 	}
 	wg.Wait()
-	return out
+	return out, failed
 }
 
-func load(wants []listItem, raws map[string]bunnings.Raw, products map[string]*bunnings.Product) shop.Load {
+func load(wants []listItem, raws map[string]bunnings.Raw, products map[string]*bunnings.Product, failed map[string]error) shop.Load {
 	items := make([]shop.LoadItem, len(wants))
 	for i, w := range wants {
 		items[i] = shop.LoadItem{Item: w.ItemNumber, Qty: w.Quantity}
 		if r := raws[w.ItemNumber]; r != nil {
 			items[i].Name = strings.TrimSpace(r.Str("name"))
+		}
+		if err := failed[w.ItemNumber]; err != nil {
+			items[i].Failed = err.Error()
 		}
 		if p := products[w.ItemNumber]; p != nil {
 			if items[i].Name == "" {
@@ -372,6 +382,18 @@ func pickSummary(pl *pickList, l shop.Load, w *storemap.Walk, m *storemap.Map, m
 	fmt.Fprintf(&b, "Pick list for %s (%.1f km). Total $%.2f.", pl.Store.Name, pl.Store.DistanceKM, pl.Total)
 	if !pl.AllInStock {
 		b.WriteString(" Not everything is in stock.")
+	}
+	var failed []string
+	problem := ""
+	for _, x := range pl.Lines {
+		if x.Status == shop.LookupFailed {
+			failed = append(failed, x.ItemNumber)
+			problem = x.Problem
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(&b, " %s could not be checked just now (%s): %s. That is a failed lookup, not the store's answer; check again later rather than sending the user to the desk for them.",
+			plural(len(failed), "line"), strings.Join(failed, ", "), problem)
 	}
 	switch {
 	case w != nil && w.Start != nil:
@@ -474,6 +496,9 @@ func loadLine(l shop.Load) string {
 	}
 	if len(l.WeightUnknown) > 0 {
 		s += fmt.Sprintf("; weight unknown for %d item(s)", len(l.WeightUnknown))
+	}
+	if len(l.DetailsNotRead) > 0 {
+		s += fmt.Sprintf("; details could not be read just now for %d item(s), so their weight and size are not known yet (%s)", len(l.DetailsNotRead), l.DetailsProblem)
 	}
 	return s + "."
 }
