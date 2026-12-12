@@ -203,6 +203,17 @@ type Ranked struct {
 	CostInStock float64   `json:"cost_of_lines_in_stock"`
 	Complete    bool      `json:"fills_whole_list"`
 	Missing     []Missing `json:"missing,omitempty"`
+	// Stock is every line's status and count here, so the ranking alone says
+	// which store has the most of each item.
+	Stock []ItemStock `json:"stock"`
+}
+
+// ItemStock is one line's status and count at one store; Stock is nil when the
+// store gave no count.
+type ItemStock struct {
+	ItemNumber string `json:"item_number"`
+	Status     string `json:"status"`
+	Stock      *int   `json:"stock"`
 }
 
 // Rank orders stores by how many lines each fills from stock, nearest first
@@ -214,6 +225,7 @@ func Rank(stores []Store, lines map[string][]Line) []Ranked {
 		r := Ranked{Store: s}
 		for _, l := range lines[s.ID] {
 			r.Of++
+			r.Stock = append(r.Stock, ItemStock{ItemNumber: l.ItemNumber, Status: l.Status, Stock: l.Stock})
 			if l.Status == InStock {
 				r.Fillable++
 				r.CostInStock += *l.LineTotal
