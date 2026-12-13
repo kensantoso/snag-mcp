@@ -42,7 +42,7 @@ type Deps struct {
 	mu       sync.Mutex
 	stores   map[string]cached[[]bunnings.Store]
 	products map[string]cached[*bunnings.Product]
-	brands   map[string]cached[[]string]
+	facets   map[string]cached[[]bunnings.FacetValue]
 	maps     map[string]cached[*loadedMap]
 	// mapLoads joins concurrent loads of one store's plan, which is several
 	// megabytes, into one.
@@ -292,37 +292,44 @@ func (a *area) searchStores() []shop.Store {
 
 // brandsNear lists every brand with an item that some of the stores might
 // sell in person, from one facet request (about 1,500 brands around
-// Melbourne). Cached, since it changes no faster than the range does.
+// Melbourne).
 func (d *Deps) brandsNear(ctx context.Context, stores []shop.Store, region string) ([]string, error) {
+	vals, err := d.facetNear(ctx, "@brandname", 5000, stores, region)
+	if err != nil {
+		return nil, err
+	}
+	return facetNames(vals), nil
+}
+
+// facetNear lists a field's values, most common first, over every item that
+// some of the stores might sell in person, from one facet request. Cached,
+// since it changes no faster than the range does.
+func (d *Deps) facetNear(ctx context.Context, field string, max int, stores []shop.Store, region string) ([]bunnings.FacetValue, error) {
 	ids := make([]string, len(stores))
 	for i, s := range stores {
 		ids[i] = s.ID
 	}
-	key := strings.Join(ids, ",")
+	key := field + "|" + strings.Join(ids, ",")
 	d.mu.Lock()
-	if c, ok := d.brands[key]; ok && time.Since(c.at) < cacheTTL {
+	if c, ok := d.facets[key]; ok && time.Since(c.at) < cacheTTL {
 		d.mu.Unlock()
 		return c.v, nil
 	}
 	d.mu.Unlock()
 	res, err := d.API.Search(ctx, bunnings.SearchRequest{
 		AQ: shop.AvailabilityQuery(stores), Store: stores[0].ID, Region: region,
-		Count: 0, Facet: "@brandname", FacetMax: 5000,
+		Count: 0, Facet: field, FacetMax: max,
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, len(res.Facet))
-	for i, f := range res.Facet {
-		out[i] = f.Value
-	}
 	d.mu.Lock()
-	if d.brands == nil {
-		d.brands = map[string]cached[[]string]{}
+	if d.facets == nil {
+		d.facets = map[string]cached[[]bunnings.FacetValue]{}
 	}
-	d.brands[key] = cached[[]string]{out, time.Now()}
+	d.facets[key] = cached[[]bunnings.FacetValue]{res.Facet, time.Now()}
 	d.mu.Unlock()
-	return out, nil
+	return res.Facet, nil
 }
 
 // ---------- products ----------

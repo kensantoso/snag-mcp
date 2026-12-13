@@ -23,7 +23,8 @@ import (
 // search, with search answered by a test function and every query recorded.
 type fakeBunnings struct {
 	*httptest.Server
-	brands []string // the brands-near facet
+	brands []string            // the brands-near facet
+	facets map[string][]string // other facets, by field
 	search func(q, aq string) []bunnings.Raw
 
 	mu      sync.Mutex
@@ -66,7 +67,12 @@ func newFakeBunnings(t *testing.T) *fakeBunnings {
 		}
 		if len(body.GroupBy) > 0 {
 			var vals []map[string]any
-			for _, b := range f.brands {
+			field, _ := body.GroupBy[0]["field"].(string)
+			src := f.brands
+			if field != "@brandname" {
+				src = f.facets[field]
+			}
+			for _, b := range src {
 				vals = append(vals, map[string]any{"value": b, "numberOfResults": 1})
 			}
 			data.GroupBy = []map[string]any{{"values": vals}}
@@ -109,6 +115,20 @@ func sessionFor(t *testing.T, api *bunnings.Client) *mcp.ClientSession {
 	}
 	t.Cleanup(func() { cs.Close() })
 	return cs
+}
+
+// call calls a tool that must succeed, and returns its structured result and
+// the summary it leads with.
+func call[T any](t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (T, string) {
+	t.Helper()
+	var out T
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil || res.IsError {
+		t.Fatalf("%s: %v %+v", tool, err, res)
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	json.Unmarshal(b, &out)
+	return out, res.Content[0].(*mcp.TextContent).Text
 }
 
 func searchTool(t *testing.T, cs *mcp.ClientSession, args map[string]any) searchOut {
@@ -201,5 +221,40 @@ func TestBrandSearchRetriesOnAnyWord(t *testing.T) {
 	searchTool(t, f.session(t), map[string]any{"query": "FlowLink", "brand": "flowlink", "location": "3194"})
 	if len(f.queries) == 0 || !strings.HasPrefix(f.queries[0], "FlowLink |") {
 		t.Errorf("brand-only query sent as %q", f.queries)
+	}
+}
+
+// A treatment filter is matched to the treatment values sold nearby and sent
+// as those values; each hit says its treatment and grade as published. A
+// treatment nothing nearby has lists the ones that are, and searches nothing.
+func TestTimberFilters(t *testing.T) {
+	ref := referenceRaws(t)
+	post := maps.Clone(ref["9100004"])
+	post["cl_treatment_type"] = json.RawMessage(`"CCA H4"`)
+	post["cl_structural_grade"] = json.RawMessage(`"F7"`)
+	f := newFakeBunnings(t)
+	f.facets = map[string][]string{"@cl_treatment_type": {"Un-Treated", "H3", "CCA H4", "H4", "Tanalith E"}}
+	f.search = func(q, aq string) []bunnings.Raw { return []bunnings.Raw{post} }
+	cs := f.session(t)
+	out, text := call[searchOut](t, cs, "search_products", map[string]any{"query": "pine posts", "treatment": "H4", "location": "3194"})
+	if len(out.Products) != 1 || out.Products[0].Timber == nil || out.Products[0].Timber.Treatment != "CCA H4" {
+		t.Fatalf("products = %+v", out.Products)
+	}
+	if got := out.FiltersMatched["treatment"]; len(got) != 2 || got[0] != "CCA H4" || got[1] != "H4" {
+		t.Errorf("filters_matched = %v", out.FiltersMatched)
+	}
+	if len(f.queries) != 1 || !strings.Contains(f.queries[0], `@cl_treatment_type==("CCA H4","H4")`) {
+		t.Errorf("queries = %q", f.queries)
+	}
+	if !strings.Contains(text, "Treatment: CCA H4, H4.") || !strings.Contains(text, "[CCA H4, F7]") {
+		t.Errorf("summary = %q", text)
+	}
+
+	out = searchTool(t, cs, map[string]any{"query": "pine posts", "treatment": "H5", "location": "3194"})
+	if len(out.Products) != 0 || len(out.FilterValues["treatment"]) != 5 || !strings.Contains(out.Note, `treatment like "H5"`) {
+		t.Errorf("unmatched treatment = %+v", out)
+	}
+	if len(f.queries) != 1 {
+		t.Errorf("an unmatched filter still searched: %q", f.queries)
 	}
 }
