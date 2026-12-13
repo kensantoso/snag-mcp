@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/kensantoso/snag-mcp/internal/bunnings"
+	"github.com/kensantoso/snag-mcp/internal/shop"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -201,5 +202,32 @@ func TestBrandSearchRetriesOnAnyWord(t *testing.T) {
 	searchTool(t, f.session(t), map[string]any{"query": "FlowLink", "brand": "flowlink", "location": "3194"})
 	if len(f.queries) == 0 || !strings.HasPrefix(f.queries[0], "FlowLink |") {
 		t.Errorf("brand-only query sent as %q", f.queries)
+	}
+}
+
+// A scanned barcode is looked up as a barcode, not as words, and a hit that
+// does not list exactly that barcode is not taken for it.
+func TestSearchByBarcode(t *testing.T) {
+	ref := referenceRaws(t)
+	bits, near := maps.Clone(ref["9100002"]), maps.Clone(ref["9100004"])
+	bits["barcodes"] = json.RawMessage(`"0000000000017;9300000000016"`)
+	near["barcodes"] = json.RawMessage(`"93000000000160"`)
+	f := newFakeBunnings(t)
+	f.search = func(q, aq string) []bunnings.Raw { return []bunnings.Raw{near, bits} }
+	out := searchTool(t, f.session(t), map[string]any{"query": " 9300000000016 ", "location": "3194"})
+	if out.Barcode != "9300000000016" || len(out.Products) != 1 || out.Products[0].ItemNumber != "9100002" {
+		t.Fatalf("barcode search = %+v", out)
+	}
+	if len(f.queries) != 1 || !strings.HasPrefix(f.queries[0], " | ") || !strings.Contains(f.queries[0], `@barcodes="9300000000016"`) {
+		t.Errorf("queries = %q", f.queries)
+	}
+	// Seven digits is an item number's length, not a barcode's.
+	if _, ok := shop.Barcode("0563516"); ok {
+		t.Error("an item number read as a barcode")
+	}
+	f.search = func(q, aq string) []bunnings.Raw { return nil }
+	out = searchTool(t, f.session(t), map[string]any{"query": "9300000000023", "location": "3194"})
+	if len(out.Products) != 0 || !strings.Contains(out.Note, "does not list every barcode") {
+		t.Errorf("unknown barcode = %+v", out)
 	}
 }

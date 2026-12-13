@@ -6,6 +6,7 @@ package shop
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -97,6 +98,25 @@ func AvailabilityQuery(stores []Store) string {
 		ors[i] = fmt.Sprintf(`@fulfilmentoptions_%s==("In-Store","Click & Collect")`, s.ID)
 	}
 	return "@isactive==true AND @batchcountry==(AU) AND NOT @sellername AND (" + strings.Join(ors, " OR ") + ")"
+}
+
+var barcodeRE = regexp.MustCompile(`^[0-9]{12,14}$`)
+
+// Barcode reads a query that is nothing but a UPC-A, EAN-13 or GTIN-14
+// barcode, as a phone's scanner gives it. Item numbers are shorter.
+func Barcode(q string) (string, bool) {
+	q = strings.ReplaceAll(strings.TrimSpace(q), " ", "")
+	return q, barcodeRE.MatchString(q)
+}
+
+// BarcodeQuery finds items listing a barcode. Coveo's match is looser than
+// equality, so HasBarcode is the rule.
+func BarcodeQuery(code string) string { return `@barcodes="` + code + `"` }
+
+// HasBarcode reports whether a hit lists the barcode exactly; Bunnings joins
+// an item's barcodes with ";".
+func HasBarcode(r bunnings.Raw, code string) bool {
+	return slices.Contains(strings.Split(r.Str("barcodes"), ";"), code)
 }
 
 // ItemsQuery restricts a search to the given item numbers.
