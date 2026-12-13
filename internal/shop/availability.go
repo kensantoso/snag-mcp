@@ -79,6 +79,7 @@ func SearchFields(stores []Store, region string) []string {
 		"comparisonunit", "comparisonunitofmeasure",
 		"promotionalcampaign", "promotionalcampaignend",
 	}
+	f = append(f, TimberFields...)
 	if region != "" {
 		f = append(f, "productranges_"+strings.ToLower(region))
 	}
